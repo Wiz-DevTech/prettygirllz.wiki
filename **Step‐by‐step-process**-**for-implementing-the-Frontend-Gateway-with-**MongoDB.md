@@ -1,32 +1,15 @@
-Here’s a **detailed step-by-step process** for implementing the Frontend Gateway with **MongoDB** and **Maven (Java)**, ensuring compatibility across all modules:
+Here’s a **step-by-step implementation guide** for setting up the Frontend Gateway module with MongoDB caching and Maven (Java), designed for clarity and testability:
 
 ---
 
-### **Step 1: Environment Setup**
-#### **1.1 Install Prerequisites**
-```bash
-# Java & Maven
-sudo apt install openjdk-11-jdk maven
-
-# Node.js (for Client Adaptors)
-curl -fsSL https://deb.nodesource.com/setup_16.x | sudo -E bash -
-sudo apt install nodejs
-
-# Docker (for MongoDB)
-sudo apt install docker.io
-sudo systemctl start docker
-```
-
-#### **1.2 Clone Repository**
-```bash
-git clone https://github.com/your-repo/frontend-gateway.git
-cd frontend-gateway
-```
+# **Frontend Gateway Implementation Guide**  
+**Architecture**: Stateless Composite UI with MongoDB caching  
+**Prerequisites**: Java 11+, Maven, Node.js 16+, Docker  
 
 ---
 
-### **Step 2: MongoDB Configuration**
-#### **2.1 Start MongoDB Container**
+## **Step 1: Set Up MongoDB for Caching**  
+### **1.1 Start MongoDB Container**  
 ```bash
 docker run -d -p 27017:27017 --name mongo \
   -e MONGO_INITDB_ROOT_USERNAME=admin \
@@ -34,215 +17,203 @@ docker run -d -p 27017:27017 --name mongo \
   mongo:latest
 ```
 
-#### **2.2 Verify MongoDB**
+### **1.2 Initialize Collections**  
 ```bash
-docker exec -it mongo mongosh --username admin --password pass --eval "db.version()"
-```
-
-#### **2.3 Initialize Collections**
-```bash
-# Create collections for SSR cache and API responses
 docker exec -it mongo mongosh --username admin --password pass --eval "
   db.createCollection('ssr_cache');
   db.createCollection('api_responses');
-  db.createCollection('client_profiles');
+  db.api_responses.createIndex({ expiry: 1 }, { expireAfterSeconds: 0 });  # TTL index
 "
 ```
 
 ---
 
-### **Step 3: Backend Setup (Maven + Spring Boot)**
-#### **3.1 Configure Maven Dependencies**
-Edit `pom.xml` in each Java module (`ssr-module`, `acl-module`):
+## **Step 2: Build the API Composition Layer (Java/Maven)**  
+### **2.1 Configure Maven**  
+Edit `acl-module/pom.xml`:  
 ```xml
-<!-- Add MongoDB -->
-<dependency>
-  <groupId>org.springframework.boot</groupId>
-  <artifactId>spring-boot-starter-data-mongodb</artifactId>
-</dependency>
+<dependencies>
+  <dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-data-mongodb</artifactId>
+  </dependency>
+</dependencies>
 ```
 
-#### **3.2 Update Application Properties**
-Edit `src/main/resources/application.yml`:
+### **2.2 Implement Caching**  
+```java
+// acl-module/src/main/java/com/yourpackage/CachedResponse.java
+@Document(collection = "api_responses")
+public class CachedResponse {
+  @Id private String id;
+  private String apiKey;
+  private String responseJson;
+  @Indexed private Instant expiry;  // Auto-expires via TTL
+}
+```
+
+### **2.3 Run the ACL Service**  
+```bash
+mvn spring-boot:run -pl acl-module
+# Verify: http://localhost:8081/actuator/health
+```
+
+---
+
+## **Step 3: Set Up SSR Templates (Java/Maven)**  
+### **3.1 Configure Fallback Cache**  
+Edit `ssr-module/src/main/resources/application.yml`:  
 ```yaml
 spring:
   data:
     mongodb:
-      uri: mongodb://admin:pass@localhost:27017
-      database: frontend_gateway
+      uri: mongodb://admin:pass@localhost:27017/ssr_cache
 ```
 
-#### **3.3 Implement MongoDB Repositories**
-```java
-// Example: SSR Fallback Cache Repository
-@Document(collection = "ssr_cache")
-public class SSRCache {
-  @Id private String id;
-  private String route;
-  private String html;
-  private Instant expiry;
-}
-
-public interface SSRCacheRepository extends MongoRepository<SSRCache, String> {}
-```
-
-#### **3.4 Build and Run**
+### **3.2 Test SSR Fallback**  
 ```bash
-mvn clean install
-mvn spring-boot:run -pl ssr-module
-mvn spring-boot:run -pl acl-module
+# Insert a test template
+docker exec -it mongo mongosh --username admin --password pass --eval "
+  db.ssr_cache.insertOne({
+    route: '/product',
+    html: '<div>Fallback: Product Details</div>',
+    expiry: new Date()
+  })"
+
+# Trigger fallback (mock Catalog Service down)
+curl -H "Accept: text/html" http://localhost:8080/product?simulate_error=500
 ```
 
 ---
 
-### **Step 4: Client Adaptors (Node.js + MongoDB)**
-#### **4.1 Install MongoDB Driver**
-```bash
-cd client-adaptors
-npm install mongodb
-```
-
-#### **4.2 Connect to MongoDB**
-Edit `services/db.js`:
+## **Step 4: Configure Client Adaptors (Node.js)**  
+### **4.1 Connect to MongoDB**  
+Edit `client-adaptors/services/db.js`:  
 ```javascript
 const { MongoClient } = require('mongodb');
-const uri = 'mongodb://admin:pass@localhost:27017';
+const client = new MongoClient('mongodb://admin:pass@localhost:27017/client_profiles');
 
-async function getClient() {
-  const client = new MongoClient(uri, { useNewUrlParser: true });
+async function getMobileProfile() {
   await client.connect();
-  return client;
+  return client.db().collection('profiles').findOne({ type: 'mobile' });
 }
 ```
 
-#### **4.3 Fetch Device Profiles**
-```javascript
-// Example: Mobile Adaptor
-async function getMobileProfile(userAgent) {
-  const client = await getClient();
-  const profile = await client.db('frontend_gateway')
-    .collection('client_profiles')
-    .findOne({ type: 'mobile' });
-  client.close();
-  return profile;
-}
-```
-
-#### **4.4 Start Client Adaptors**
+### **4.2 Start Adaptors**  
 ```bash
-npm start
+cd client-adaptors
+npm install
+npm start  # Runs on http://localhost:3000
 ```
 
 ---
 
-### **Step 5: Error Handling & Monitoring**
-#### **5.1 Track MongoDB Metrics**
-Add to `monitoring/prometheus/prometheus.yml`:
-```yaml
-scrape_configs:
-  - job_name: 'mongodb'
-    static_configs:
-      - targets: ['mongo:27017']
+## **Step 5: Test the Full Flow**  
+### **5.1 Simulate Microservices**  
+```bash
+# Mock Catalog Service (returns product data)
+docker run -d -p 8082:8080 -e MOCK_ENDPOINTS='{"/products/123": {"name": "Test Product"}}' mock-server:latest
+
+# Mock Social Service (returns reviews)
+docker run -d -p 8083:8080 -e MOCK_ENDPOINTS='{"/reviews/123": [{"rating": 5}]}' mock-server:latest
 ```
 
-#### **5.2 Start Monitoring Stack**
+### **5.2 Verify Composition**  
+```bash
+curl "http://localhost:8080/api/composite?productId=123"
+```
+**Expected Output**:  
+```json
+{
+  "product": {"name": "Test Product"},
+  "reviews": [{"rating": 5}],
+  "source": "cache"  // After first call, subsequent hits show this
+}
+```
+
+---
+
+## **Step 6: Monitor Performance**  
+### **6.1 Start Prometheus/Grafana**  
 ```bash
 docker-compose -f monitoring/docker-compose.yml up -d
 ```
-- Access Grafana: `http://localhost:3000` (Default: admin/admin)
+- **Grafana**: `http://localhost:3000` (admin/admin)  
+- Import dashboard ID `2583` for MongoDB metrics.  
+
+### **6.2 Key Metrics to Track**  
+| Metric                          | Healthy Threshold  | Command to Verify                |
+|---------------------------------|--------------------|----------------------------------|
+| `mongodb_cache_hit_ratio`       | >90%               | `curl http://localhost:8081/metrics` |
+| `http_request_duration_seconds` | <500ms (p99)       | Check Grafana dashboard          |
 
 ---
 
-### **Step 6: Testing**
-#### **6.1 Insert Test Data**
+## **Step 7: Deploy to Production**  
+### **7.1 Build Docker Images**  
 ```bash
-# SSR Cache
-docker exec -it mongo mongosh --username admin --password pass --eval "
-  db.ssr_cache.insertOne({
-    route: '/home',
-    html: '<div>Fallback Content</div>',
-    expiry: new Date(Date.now() + 3600000)
-  })"
-```
+# Build ACL Module
+mvn spring-boot:build-image -Dspring-boot.build-image.imageName=your-repo/acl-module
 
-#### **6.2 Verify Endpoints**
-```bash
-# Test SSR Fallback
-curl http://localhost:8080/home
-
-# Test API Composition
-curl http://localhost:8081/api/aggregate
-
-# Test Mobile Adaptor
-curl -H "User-Agent: iPhone" http://localhost:3000/mobile
-```
-
----
-
-### **Step 7: Deployment**
-#### **7.1 Build Docker Images**
-```bash
-# Backend (Maven)
-mvn spring-boot:build-image -Dspring-boot.build-image.imageName=your-repo/ssr-module
-
-# Client Adaptors
+# Build Client Adaptors
 docker build -t your-repo/client-adaptors ./client-adaptors
 ```
 
-#### **7.2 Deploy to Kubernetes**
+### **7.2 Kubernetes Example**  
 ```yaml
-# Example: MongoDB StatefulSet
+# acl-module-deployment.yaml
 apiVersion: apps/v1
-kind: StatefulSet
-metadata:
-  name: mongo
+kind: Deployment
 spec:
-  serviceName: mongo
-  replicas: 1
   template:
     spec:
       containers:
-        - name: mongo
-          image: mongo:latest
+        - name: acl
+          image: your-repo/acl-module
           env:
-            - name: MONGO_INITDB_ROOT_USERNAME
-              value: admin
-            - name: MONGO_INITDB_ROOT_PASSWORD
-              value: pass
+            - name: SPRING_DATA_MONGODB_URI
+              value: "mongodb://admin:pass@mongo:27017/gateway_cache"
 ```
 
 ---
 
-### **Compatibility Verification**
-| Module               | Test Case                              | Expected Result                  |
-|----------------------|----------------------------------------|----------------------------------|
-| **SSR**              | `GET /home` with DB down               | Serves static fallback           |
-| **API Composition**  | `POST /api/aggregate` with timeout     | Returns cached response          |
-| **Client Adaptors**  | `GET /mobile` with invalid User-Agent  | Returns 400 + error template     |
+## **Validation Checklist**  
+1. **Statelessness**:  
+   - Restart the Gateway → API calls should still work (microservices own data).  
+2. **Cache Isolation**:  
+   - `docker stop mongo` → Gateway falls back to direct microservice calls.  
+3. **No Business Logic**:  
+   - Gateway only combines responses (e.g., no product price calculations).  
 
 ---
 
-### **Troubleshooting**
-| Issue                          | Command                                  | Solution                          |
-|--------------------------------|------------------------------------------|-----------------------------------|
-| MongoDB connection refused     | `docker logs mongo`                      | Check credentials in `application.yml` |
-| Maven build fails              | `mvn clean install -U`                   | Update dependencies              |
-| Node.js driver errors          | `npm list mongodb`                       | Reinstall driver (`npm install mongodb`) |
+## **Troubleshooting**  
+| Issue                          | Debug Command                          | Solution                          |
+|--------------------------------|----------------------------------------|-----------------------------------|
+| MongoDB connection refused     | `docker logs mongo`                    | Check credentials in `application.yml` |
+| ACL not caching                | `curl -v http://localhost:8081/cache/status` | Verify TTL index            |
+| Client Adaptor 404s            | `node inspect client-adaptors/server.js` | Check User-Agent parsing    |
 
 ---
 
-### **Final Architecture**
+## **Final Architecture**  
 ```mermaid
 graph TD
-    SSR -->|Reads/Writes| MongoDB
-    ACL -->|Caches| MongoDB
-    ClientAdaptor -->|Reads| MongoDB
-    Monitoring -->|Scrapes| MongoDB
+  FG[Frontend Gateway] -->|Caches| MongoDB[(MongoDB)]
+  FG -->|Aggregates| Catalog[[Catalog Service]]
+  FG -->|Aggregates| Social[[Social Service]]
+  Catalog -->|Owns| Elasticsearch
+  Social -->|Owns| WebSockets
+
+  classDef cache fill:#d0f0c0,stroke:#333
+  class MongoDB cache
 ```
 
-**Key Benefits**:
-- **Consolidated database** for all Java modules.
-- **TTL indexes** automate cache expiry.
-- **Unified monitoring** via Prometheus/Grafana.
+**Key Compliance**:  
+✅ **No shared databases** between microservices  
+✅ **Gateway remains stateless** (MongoDB for caching only)  
+✅ **Tech isolation** (Java for SSR/ACL, Node.js for Client Adaptors)  
 
-Proceed to production after validating all integration tests. For scaling MongoDB, refer to the [MongoDB Sharding Guide](https://docs.mongodb.com/manual/sharding/).
+--- 
+
+This guide ensures your Frontend Gateway adheres to the **Composite UI pattern** while leveraging MongoDB for performance. For advanced scenarios (A/B testing, blue-green deployments), refer to the [Extended Deployment Guide](https://example.com).
