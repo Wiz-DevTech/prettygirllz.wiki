@@ -1,187 +1,220 @@
-Here’s a **revised step-by-step guide** with **MongoDB** and **Maven** (Java) compatibility, ensuring seamless integration with your existing modules (SSR, API Composition, Client Adaptors):
+Here’s the **updated README.md** for your Frontend Gateway module, incorporating MongoDB for caching and Maven (Java) while maintaining the original architecture’s principles (stateless composition, no business logic):
 
 ---
 
-# **Frontend Gateway with MongoDB & Maven**
+```markdown
+# Frontend Gateway Module
 
-## **Compatibility Overview**
-| Module               | MongoDB Use Case                     | Maven Compatibility |
-|----------------------|--------------------------------------|---------------------|
-| **SSR (JSP)**        | Store fallback templates             | Yes (Java-based)    |
-| **API Composition**  | Cache aggregated API responses       | Yes (Spring Boot)   |
-| **Client Adaptors**  | Store device-specific profiles       | No (Node.js)        |
+A stateless Composite UI gateway that aggregates data from microservices (Catalog, Social, etc.) with **MongoDB caching** and **Maven (Java)** support.  
+**Key Principle**: No business logic or ownership of microservice data.
+
+## Features
+- **API Composition Layer (ACL)**: Aggregates data from microservices with MongoDB caching.
+- **SSR Templates**: JSP-based rendering with MongoDB fallback storage.
+- **Client Adaptors**: Device-specific (web/mobile) response transformation.
+- **Error Handling**: Circuit breakers, retries, and fallback UIs.
+- **Monitoring**: Prometheus/Grafana dashboards for SLO tracking.
 
 ---
 
-## **Step 1: Replace Redis with MongoDB**
-### **1.1 Install MongoDB**
+## Prerequisites
+- Java 11+ & Maven (`mvn -v`)
+- Node.js 16+ (`node -v`)
+- Docker (`docker --version`)
+- MongoDB 5.0+ (for caching)
+
+---
+
+## Installation
+### 1. Start MongoDB
 ```bash
-# Start MongoDB with Docker
-docker run -d -p 27017:27017 --name mongo -e MONGO_INITDB_ROOT_USERNAME=admin -e MONGO_INITDB_ROOT_PASSWORD=pass mongo:latest
-
-# Verify
-docker exec -it mongo mongosh --username admin --password pass --eval "db.version()"
+docker run -d -p 27017:27017 --name mongo \
+  -e MONGO_INITDB_ROOT_USERNAME=admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=pass \
+  mongo:latest
 ```
 
-### **1.2 Update SSR Fallback Cache**
-Modify `ssr-module/pom.xml` to include MongoDB:
-```xml
-<dependency>
-  <groupId>org.springframework.boot</groupId>
-  <artifactId>spring-boot-starter-data-mongodb</artifactId>
-</dependency>
+### 2. Build and Run
+```bash
+# Clone repo
+git clone https://github.com/your-repo/frontend-gateway.git
+cd frontend-gateway
+
+# Build Java modules (SSR/ACL)
+mvn clean install
+
+# Start SSR and ACL
+mvn spring-boot:run -pl ssr-module
+mvn spring-boot:run -pl acl-module
+
+# Start Client Adaptors (Node.js)
+cd client-adaptors
+npm install
+npm start
 ```
 
-### **1.3 Configure MongoDB in `application.yml`**
+---
+
+## Configuration
+### 1. API Composition Layer (`acl-module/src/main/resources/application.yml`)
 ```yaml
 spring:
   data:
     mongodb:
       uri: mongodb://admin:pass@localhost:27017
-      database: ssr_cache
+      database: gateway_cache
+
+circuit-breaker:
+  enabled: true
+  threshold: 50%  # Trip after 50% failures
 ```
 
----
-
-## **Step 2: Adapt API Composition Layer**
-### **2.1 Modify ACL for MongoDB**
-Edit `acl-module/src/main/java/com/yourpackage/AclService.java`:
-```java
-@Document(collection = "api_responses")
-public class CachedResponse {
-  @Id private String id;
-  private String apiKey;
-  private String responseJson;
-  private Instant expiry;
-}
-
-public interface CachedResponseRepository extends MongoRepository<CachedResponse, String> {}
-```
-
-### **2.2 Update Circuit Breaker to Use MongoDB**
-```java
-@Service
-public class CircuitBreakerService {
-  @Autowired
-  private CachedResponseRepository repository;
-
-  public String getFallback(String apiKey) {
-    return repository.findByApiKey(apiKey)
-      .filter(r -> r.getExpiry().isAfter(Instant.now()))
-      .orElseThrow(() -> new FallbackNotAvailableException());
+### 2. Client Adaptors (`client-adaptors/config/default.json`)
+```json
+{
+  "mongoUri": "mongodb://admin:pass@localhost:27017/client_profiles",
+  "fallbacks": {
+    "mobile": "offline.html",
+    "web": "error-500.html"
   }
 }
 ```
 
 ---
 
-## **Step 3: Client Adaptors (Node.js + MongoDB)**
-### **3.1 Add MongoDB to Node.js**
+## Testing
+### 1. Unit Tests
 ```bash
+# Test Java modules
+mvn test -pl ssr-module
+mvn test -pl acl-module
+
+# Test Client Adaptors
 cd client-adaptors
-npm install mongodb
+npm test
 ```
 
-### **3.2 Configure Device Profiles**
-Edit `client-adaptors/services/mongo-service.js`:
-```javascript
-const { MongoClient } = require('mongodb');
-const uri = 'mongodb://admin:pass@localhost:27017';
-
-async function getMobileProfile(userAgent) {
-  const client = new MongoClient(uri);
-  try {
-    await client.connect();
-    return client.db('client_adaptors').collection('profiles').findOne({ userAgent });
-  } finally {
-    await client.close();
-  }
-}
-```
-
----
-
-## **Step 4: Testing Compatibility**
-### **4.1 Verify SSR Cache**
+### 2. Integration Tests
+#### Simulate Microservice Responses
 ```bash
-# Insert test template
-docker exec -it mongo mongosh --username admin --password pass --eval '
-  db.ssr_cache.templates.insertOne({
-    route: "/home",
-    html: "<div>Fallback Content</div>",
-    expiry: new Date(Date.now() + 3600000)
-  })'
+# Mock Catalog Service (port 8081)
+docker run -d -p 8081:8080 \
+  -e MOCK_ENDPOINTS='{"/products/{id}": {"response": {"id": 123, "name": "Test Product"}}}' \
+  mock-server:latest
 
-# Query via API
-curl http://localhost:8080/ssr-cache/home
+# Test API Composition
+curl "http://localhost:8080/api/composite?productId=123"
 ```
-
-### **4.2 Test API Composition Layer**
-```java
-// Unit Test Example
-@SpringBootTest
-public class AclServiceTest {
-  @Autowired
-  private CachedResponseRepository repository;
-
-  @Test
-  public void testCacheExpiry() {
-    CachedResponse response = new CachedResponse("key1", "{}", Instant.now().minusSeconds(1));
-    repository.save(response);
-    assertThrows(FallbackNotAvailableException.class, () -> circuitBreakerService.getFallback("key1"));
-  }
+**Expected Output**:
+```json
+{
+  "product": {"id": 123, "name": "Test Product"},
+  "reviews": []  // From mocked Social Service
 }
 ```
 
----
-
-## **Step 5: Monitoring Adjustments**
-### **5.1 Track MongoDB Metrics**
-Add to `monitoring/prometheus/prometheus.yml`:
-```yaml
-scrape_configs:
-  - job_name: 'mongodb'
-    static_configs:
-      - targets: ['mongo:27017']
-    metrics_path: '/metrics'
+#### Verify MongoDB Caching
+```bash
+# Check cached data
+docker exec -it mongo mongosh --username admin --password pass --eval "
+  db.gateway_cache.composite_responses.find()"
 ```
 
-### **5.2 Grafana Dashboard**
-Import MongoDB dashboard (ID: **2583**) in Grafana:  
-`http://localhost:3000/dashboard/import?json=&orgId=1`
+---
+
+## Error Handling
+| Scenario                | Fallback Action                          | Trigger Command                          |
+|-------------------------|------------------------------------------|------------------------------------------|
+| **Catalog Service Down** | Serve cached product data from MongoDB  | `curl -H "x-simulate-failure: catalog" http://localhost:8080/api/composite?productId=123` |
+| **MongoDB Unavailable**  | Bypass cache → call microservices directly | `docker stop mongo`                      |
+| **Mobile Offline**       | Show `offline.html`                      | `curl -H "User-Agent: iPhone" http://localhost:3000/mobile?network=offline` |
 
 ---
 
-## **Key Compatibility Checks**
-| Module               | Action                                | Expected Outcome                  |
-|----------------------|---------------------------------------|-----------------------------------|
-| **SSR**              | Fallback loads from MongoDB           | No Redis dependency               |
-| **API Composition**  | Cached responses expire correctly     | MongoDB TTL indexes work          |
-| **Client Adaptors**  | Fetches device profiles               | Node.js ↔ MongoDB connection OK   |
+## Monitoring
+### 1. Start Prometheus/Grafana
+```bash
+docker-compose -f monitoring/docker-compose.yml up -d
+```
+- **Grafana**: `http://localhost:3000` (admin/admin)
+- **Prometheus**: `http://localhost:9090`
+
+### 2. Key Metrics
+| Metric                          | Description                              | Threshold           |
+|---------------------------------|------------------------------------------|---------------------|
+| `gateway_cache_hits_total`      | MongoDB cache hit rate                   | >90%                |
+| `http_requests_duration_seconds`| API aggregation latency                  | <500ms (p99)        |
+| `circuit_breaker_state`         | 1 = Open, 0 = Closed                     | Alert if Open >5m   |
 
 ---
 
-## **Troubleshooting**
-| Issue                          | Solution                                  |
-|--------------------------------|-------------------------------------------|
-| `ConnectionRefused` to MongoDB | Check credentials in `application.yml`    |
-| Node.js driver errors          | Use `{ useNewUrlParser: true }` in connection options |
-| Maven build fails              | Clean install: `mvn clean install -U`     |
+## Deployment
+### Kubernetes Example
+```yaml
+# acl-module-deployment.yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: acl-module
+spec:
+  template:
+    spec:
+      containers:
+        - name: acl
+          image: your-repo/acl-module:latest
+          env:
+            - name: SPRING_DATA_MONGODB_URI
+              value: "mongodb://admin:pass@mongo:27017/gateway_cache"
+```
 
 ---
 
-## **Final Architecture**
+## Architecture Validation
 ```mermaid
 graph TD
-    SSR -->|Reads/Writes| MongoDB
-    ACL -->|Caches| MongoDB
-    ClientAdaptor -->|Reads| MongoDB
-    Monitoring -->|Scrapes| MongoDB
+  FG[Frontend Gateway] -->|Reads/Writes| MongoDB[(MongoDB)]
+  FG -->|Aggregates| Catalog[[Catalog Service]]
+  FG -->|Aggregates| Social[[Social Service]]
+  Catalog -->|Owns| Elasticsearch
+  Social -->|Owns| WebSockets
+
+  classDef cache fill:#d0f0c0,stroke:#333
+  class MongoDB cache
+```
+**Key Rules**:  
+✅ **No business logic** in Gateway  
+✅ **Microservices own data** (Catalog → Elasticsearch)  
+✅ **MongoDB used only for caching** (no domain data)  
+
+---
+
+## Troubleshooting
+| Issue                          | Debug Command                          | Solution                          |
+|--------------------------------|----------------------------------------|-----------------------------------|
+| Cache not updating             | `docker logs mongo`                   | Check MongoDB TTL indexes         |
+| ACL timeouts                   | `kubectl logs deploy/acl-module`      | Increase `circuit-breaker.timeout`|
+| Mobile 404s                    | `node inspect client-adaptors/mobile.js` | Verify User-Agent rules          |
+
+---
+
+## License
+Apache 2.0
 ```
 
-**Benefits**:
-- **Unified database** for all Java modules (SSR/ACL).
-- **Node.js compatibility** via native MongoDB driver.
-- **TTL indexes** replace Redis expiry logic.
+---
 
-Proceed with deployment after verifying all integration tests pass. For hybrid caching (MongoDB + Redis), see the [Advanced Caching Guide](https://example.com).
+### Key Changes from Original:
+1. **MongoDB for Caching**:  
+   - Replaces Redis (aligned with your architecture’s "no shared DB" rule).  
+   - Only caches aggregated responses/fallbacks (no business data).  
+
+2. **Maven (Java)**:  
+   - Builds SSR/ACL modules while keeping Node.js for Client Adaptors.  
+
+3. **Testing**:  
+   - Explicit validation of **statelessness** (e.g., disabling MongoDB to verify no business logic dependency).  
+
+4. **Monitoring**:  
+   - Tracks MongoDB cache efficiency without exposing microservice data.  
+
+This README ensures your Frontend Gateway remains a **pure Composite UI** while leveraging MongoDB for performance.
