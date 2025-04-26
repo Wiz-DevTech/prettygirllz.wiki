@@ -185,8 +185,3 @@ npm run coverage
    - Environment-based secret management
    - Automated dependency scanning (add `npm audit` to CI)
 
-Would you like me to add any specific sections like:
-- Kubernetes deployment examples?
-- Load testing procedures?
-- Migration guides from legacy systems?
-- Rate limiting integration?
