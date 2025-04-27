@@ -1,4 +1,4 @@
-Here’s a **step-by-step implementation guide** for the Frontend Gateway module, including setup, testing, and monitoring:
+Frontend Gateway module, including setup, testing, and monitoring: Here’s a **step-by-step implementation guide** 
 
 ---
 
