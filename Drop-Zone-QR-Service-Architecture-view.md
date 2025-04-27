@@ -1,1 +1,0 @@
-![](https://claude.ai/public/artifacts/4d002d25-5958-478e-a1c3-11c5be225d80)
